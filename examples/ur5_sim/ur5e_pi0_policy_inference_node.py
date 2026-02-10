@@ -1,48 +1,53 @@
 #!/usr/bin/env python3
 import logging
-import pathlib
-import dataclasses
 import queue
 import threading
-from typing_extensions import override, Protocol, TypeAlias
-import numpy as np
 import time
-import einops
+
+from cv_bridge import CvBridge
 import jax
+import numpy as np
 
 # ROS2 imports
 import rclpy
-from rclpy.node import Node
-from rclpy.qos import QoSProfile, HistoryPolicy, ReliabilityPolicy
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
-from sensor_msgs.msg import Image, JointState
-from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
-from cv_bridge import CvBridge
+from rclpy.node import Node
+from rclpy.qos import HistoryPolicy
+from rclpy.qos import QoSProfile
+from rclpy.qos import ReliabilityPolicy
+from sensor_msgs.msg import Image
+from sensor_msgs.msg import JointState
+from trajectory_msgs.msg import JointTrajectory
+from trajectory_msgs.msg import JointTrajectoryPoint
+
+from openpi import transforms as _transforms
 
 # OpenPI imports
 from openpi.policies import policy_config as _policy_config
-from openpi import transforms as _transforms
 from openpi.training import config as train_config
-
 
 # Load the trained UR5e Pi0_fast local policy
 cfg = train_config.get_config("ur5e_2f85_sim_pi0_base_lora_finetune_local")
 policy = _policy_config.create_trained_policy(
     train_config=cfg,
-    #checkpoint_dir="/home/levi/projects/openpi/checkpoints/ur5e_2f85_sim_pi0_fast_lora_finetune_local/ur5e_2f85_sim-marker-bowl1/14999",
-    #checkpoint_dir="/home/levi/projects/openpi/checkpoints/ur5e_2f85_pi0_fast_lora_finetune_local/droid-marker-bowl_1/9999",
+    # checkpoint_dir="/home/levi/projects/openpi/checkpoints/ur5e_2f85_sim_pi0_fast_lora_finetune_local/ur5e_2f85_sim-marker-bowl1/14999",
+    # checkpoint_dir="/home/levi/projects/openpi/checkpoints/ur5e_2f85_pi0_fast_lora_finetune_local/droid-marker-bowl_1/9999",
     checkpoint_dir="/home/levi/projects/openpi/checkpoints/ur5e_2f85_sim_pi0_base_lora_finetune_local/ur5e_2f85_sim_marker_in_bowl_001_050_1/9999",
     # This maps the ros2 topic/input names to the expected policy input names
-    repack_transforms=_transforms.Group(inputs=[
-        _transforms.RepackTransform({
-            "image": "base_rgb",
-            "wrist_image": "wrist_rgb",
-            "joints": "joints",
-            "gripper": "gripper",
-            "prompt": "prompt",
-        })
-    ]),
+    repack_transforms=_transforms.Group(
+        inputs=[
+            _transforms.RepackTransform(
+                {
+                    "image": "base_rgb",
+                    "wrist_image": "wrist_rgb",
+                    "joints": "joints",
+                    "gripper": "gripper",
+                    "prompt": "prompt",
+                }
+            )
+        ]
+    ),
 )
 
 DEFAULT_RANDOM_SEED = 0
@@ -52,7 +57,7 @@ policy._rng = jax.random.PRNGKey(DEFAULT_RANDOM_SEED)
 
 class UR5ePolicyNode(Node):
     def __init__(self):
-        super().__init__('ur5e_policy_node')
+        super().__init__("ur5e_policy_node")
 
         logging.basicConfig(level=logging.INFO, force=True)
         self.get_logger().info("Loading UR5e Pi0 policy...")
@@ -60,7 +65,7 @@ class UR5ePolicyNode(Node):
         # Debugging: save one observation to disk for offline inspection
         self._debug_obs_saved = False  # Only save once
         self._debug_obs_path = None  # pathlib.Path("/tmp/ur5e_pi0_obs.npz")
-        
+
         self.get_logger().info("Policy loaded.")
 
         self.cv_bridge = CvBridge()
@@ -75,25 +80,34 @@ class UR5ePolicyNode(Node):
         qos = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST, reliability=ReliabilityPolicy.RELIABLE)
         # Use a reentrant callback group to allow concurrent callbacks, otherwise image, joint state and inference callbacks can block each other
         self.callback_group = ReentrantCallbackGroup()
-        self.create_subscription(JointState, '/joint_states', self.joint_state_cb, qos, callback_group=self.callback_group)
-        self.create_subscription(Image, '/zed/zed_node/left/image_rect_color', self.base_image_cb, qos, callback_group=self.callback_group)
-        self.create_subscription(Image, '/wrist_camera/image_raw', self.wrist_image_cb, qos, callback_group=self.callback_group)
+        self.create_subscription(
+            JointState, "/joint_states", self.joint_state_cb, qos, callback_group=self.callback_group
+        )
+        self.create_subscription(
+            Image, "/zed/zed_node/left/image_rect_color", self.base_image_cb, qos, callback_group=self.callback_group
+        )
+        self.create_subscription(
+            Image, "/wrist_camera/image_raw", self.wrist_image_cb, qos, callback_group=self.callback_group
+        )
         # Guard condition to trigger inference outside of callbacks (basically a manually triggered event)
-        self._inference_guard = self.create_guard_condition(self._on_inference_trigger, callback_group=self.callback_group)
+        self._inference_guard = self.create_guard_condition(
+            self._on_inference_trigger, callback_group=self.callback_group
+        )
 
-        self.robot_action_pub = self.create_publisher(JointTrajectory, '/scaled_joint_trajectory_controller/joint_trajectory', qos)
+        self.robot_action_pub = self.create_publisher(
+            JointTrajectory, "/scaled_joint_trajectory_controller/joint_trajectory", qos
+        )
         self.trajectory_joint_names = []  # Will be filled in from joint state callback
 
         # Background action publisher keeps streaming velocities while next inference runs
         self._action_queue = queue.Queue(maxsize=1)
         self._publisher_shutdown = threading.Event()
-        self._publisher_thread = threading.Thread(target=self._action_publisher_loop, name="action_publisher", daemon=True)
+        self._publisher_thread = threading.Thread(
+            target=self._action_publisher_loop, name="action_publisher", daemon=True
+        )
         self._publisher_thread.start()  # start the publisher thread immediately (sits waiting for actions)
 
         self._first_inference_requested = False
-
-        
-        
 
     # Callbacks
     def joint_state_cb(self, msg: JointState):
@@ -101,30 +115,28 @@ class UR5ePolicyNode(Node):
             self.latest_joint_state = np.array(msg.position, dtype=np.float32)
             self.trajectory_joint_names = msg.name[:7]  # Use the six arm joints + gripper
         self._maybe_request_inference()
-        #self.get_logger().info(f"Joint state updated: {self.latest_joint_state}")
-
+        # self.get_logger().info(f"Joint state updated: {self.latest_joint_state}")
 
     def base_image_cb(self, msg: Image):
         try:
-            converted = self.cv_bridge.imgmsg_to_cv2(msg, desired_encoding='rgb8')
+            converted = self.cv_bridge.imgmsg_to_cv2(msg, desired_encoding="rgb8")
             with self._state_lock:
                 self.latest_base_image = converted
             self._maybe_request_inference()
-            #self.get_logger().info("Base image updated.")
+            # self.get_logger().info("Base image updated.")
         except Exception as e:
             self.get_logger().error(f"Base image conversion error: {e}")
 
     def wrist_image_cb(self, msg: Image):
         try:
-            converted = self.cv_bridge.imgmsg_to_cv2(msg, desired_encoding='rgb8')
+            converted = self.cv_bridge.imgmsg_to_cv2(msg, desired_encoding="rgb8")
             with self._state_lock:
                 self.latest_wrist_image = converted
             self._maybe_request_inference()
-            #self.get_logger().info("Wrist image updated.")
+            # self.get_logger().info("Wrist image updated.")
         except Exception as e:
             self.get_logger().error(f"Wrist image conversion error: {e}")
 
-    
     def process_and_publish(self):
         # Prevent multiple concurrent executions and copy state under lock
         with self._state_lock:
@@ -133,16 +145,14 @@ class UR5ePolicyNode(Node):
                 return
             self.processing = True
             data_missing = (
-                self.latest_joint_state is None
-                or self.latest_base_image is None
-                or self.latest_wrist_image is None
+                self.latest_joint_state is None or self.latest_base_image is None or self.latest_wrist_image is None
             )
 
             if data_missing:
                 self.processing = False
                 self.get_logger().info("Waiting for sensor data...", throttle_duration_sec=5.0)
                 return
-            
+
         try:
             # Create observation dictionary
             obs = {
@@ -163,10 +173,10 @@ class UR5ePolicyNode(Node):
             start_time = time.time()
             result = policy.infer(obs)
 
-            if result is None or 'actions' not in result:
+            if result is None or "actions" not in result:
                 self.get_logger().warn("No actions returned from policy.")
             else:
-                actions = np.asarray(result['actions'])
+                actions = np.asarray(result["actions"])
                 try:
                     action_stats = {
                         "shape": actions.shape,
@@ -178,7 +188,9 @@ class UR5ePolicyNode(Node):
                 except Exception as exc:
                     self.get_logger().warn(f"Failed to compute action stats: {exc}")
                 inference_time = time.time() - start_time
-                self.get_logger().info(f"Policy inference complete in {inference_time:.4f} seconds ... sending actions to queue")
+                self.get_logger().info(
+                    f"Policy inference complete in {inference_time:.4f} seconds ... sending actions to queue"
+                )
                 if self._enqueue_actions(actions):  # dump the actions into the queue for the publisher thread
                     self.get_logger().info("Action queued for publishing.")
         except Exception as e:
@@ -199,7 +211,7 @@ class UR5ePolicyNode(Node):
                     save_data[sanitized_key] = np.asarray([value])
             np.savez_compressed(self._debug_obs_path, **save_data)
             self.get_logger().info(f"Saved observation snapshot to {self._debug_obs_path}")
-        except Exception as exc:  
+        except Exception as exc:
             self.get_logger().error(f"Failed to save observation snapshot: {exc}")
         finally:
             self._debug_obs_saved = True
@@ -238,7 +250,7 @@ class UR5ePolicyNode(Node):
                 and self.latest_base_image is not None
                 and self.latest_wrist_image is not None
                 and not self.processing
-            )            
+            )
 
             if self._first_inference_requested or not ready:
                 return
@@ -259,7 +271,7 @@ class UR5ePolicyNode(Node):
                 continue
             try:
                 self._publish_action_sequence(actions)
-            except Exception as exc:  
+            except Exception as exc:
                 self.get_logger().error(f"Failed to publish action sequence: {exc}")
             finally:
                 self._action_queue.task_done()
@@ -281,31 +293,29 @@ class UR5ePolicyNode(Node):
                 T = 1.0  # execution duration of action chunck in seconds
                 dt = T / total_actions  # time step between actions
                 # Build previous/next action stacks (use array casting instead of np.ndarray, which treats the argument as a shape)
-                action_prev = np.vstack((self.latest_joint_state[:7], actions[:-2, :])).astype(np.float32)  # start with current joint state
+                action_prev = np.vstack((self.latest_joint_state[:7], actions[:-2, :])).astype(
+                    np.float32
+                )  # start with current joint state
                 action_next = actions[1:, :].astype(np.float32)
                 # central difference to compute velocities + endpoint stop at zero velocity
                 velocities = (action_next - action_prev) / (2 * dt)
                 velocities = np.vstack((velocities, np.zeros((1, 7), dtype=np.float32)))  # last velocity is zero
 
                 for idx, action in enumerate(actions):
-                                                       
                     joint_pt = JointTrajectoryPoint()
                     joint_pt.time_from_start.nanosec = int(((idx + 1) * dt) * 1e9)
-                    positions = action[:7] 
+                    positions = action[:7]
                     joint_pt.positions = positions.tolist()
-                    joint_pt.velocities = velocities[idx].tolist()    
+                    joint_pt.velocities = velocities[idx].tolist()
                     robot_traj.points.extend([joint_pt])
-                
-                self.robot_action_pub.publish(robot_traj)   
 
-                print(f"Action Published")
+                self.robot_action_pub.publish(robot_traj)
+
+                print("Action Published")
                 time.sleep(3.0)  # Sleep to maintain 1Hz command rate
-                
+
                 self.get_logger().info("Requesting next inference run.")
                 self._request_inference()
-
-                
-
 
         finally:
             with self._state_lock:
@@ -316,6 +326,7 @@ class UR5ePolicyNode(Node):
         if self._publisher_thread.is_alive():
             self._publisher_thread.join(timeout=1.0)
         return super().destroy_node()
+
 
 def main(args=None):
     rclpy.init(args=args)
@@ -331,5 +342,6 @@ def main(args=None):
         executor.shutdown()
         rclpy.shutdown()
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     main()
