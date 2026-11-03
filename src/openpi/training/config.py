@@ -456,13 +456,15 @@ class LeRobotDROIDDataConfig(DataConfigFactory):
             model_transforms=model_transforms,
         )
 
+
 @dataclasses.dataclass(frozen=True)
 class LeRobotUR5eDataConfig(DataConfigFactory):
-    """  
+    """
     Data config for UR5e robot in real and in simulation. Both systems use the same lerobot training data format.
     The lerobot mappings come from ros2 bags collected via teleoperated control of the UR5e robot with a Robotiq gripper
     and parsed using examples/ur5/parse_ur5e_bags_to_lerobot.py script.
     """
+
     @override
     def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
         # Remap keys produced by parse_ur5e_bags_to_lerobot.py into the flattened structure consumed by the
@@ -774,9 +776,9 @@ _CONFIGS = [
             decay_lr=1.5e-5,
         ),
         optimizer=_optimizer.AdamW(
-            b1=0.9, # momentum
-            b2=0.99, # rmsprop
-            clip_gradient_norm=0.5, # gradient clipping
+            b1=0.9,  # momentum
+            b2=0.99,  # rmsprop
+            clip_gradient_norm=0.5,  # gradient clipping
         ),
         # Freeze non-LoRA params as defined by the model's default LoRA freeze filter.
         freeze_filter=pi0_fast.Pi0FASTConfig(
@@ -805,7 +807,7 @@ _CONFIGS = [
                 assets_dir="/home/levi/.cache/huggingface/lerobot",
                 # particular asset associated with the norm stats
                 asset_id="ur5e_2f85_sim_marker_in_bowl_001_050",
-            ),            
+            ),
             base_config=DataConfig(
                 local_files_only=True,
                 action_sequence_keys=("action",),
@@ -820,9 +822,9 @@ _CONFIGS = [
             decay_lr=5e-6,
         ),
         optimizer=_optimizer.AdamW(
-            b1=0.9, # momentum
-            b2=0.99, # rmsprop
-            clip_gradient_norm=1.0, # gradient clipping
+            b1=0.9,  # momentum
+            b2=0.99,  # rmsprop
+            clip_gradient_norm=1.0,  # gradient clipping
         ),
         # Freeze non-LoRA params as defined by the model's default LoRA freeze filter.
         freeze_filter=pi0_config.Pi0Config(
@@ -853,7 +855,7 @@ _CONFIGS = [
                 assets_dir="/home/levi/.cache/huggingface/lerobot",
                 # particular asset associated with the norm stats
                 asset_id="ur5e_2f85_marker_in_bowl_231_320",
-            ),            
+            ),
             base_config=DataConfig(
                 local_files_only=True,
                 action_sequence_keys=("action",),
@@ -868,9 +870,9 @@ _CONFIGS = [
             decay_lr=5e-6,
         ),
         optimizer=_optimizer.AdamW(
-            b1=0.9, # momentum
-            b2=0.99, # rmsprop
-            clip_gradient_norm=1.0, # gradient clipping
+            b1=0.9,  # momentum
+            b2=0.99,  # rmsprop
+            clip_gradient_norm=1.0,  # gradient clipping
         ),
         # Freeze non-LoRA params as defined by the model's default LoRA freeze filter.
         freeze_filter=pi0_fast.Pi0FASTConfig(
@@ -901,7 +903,7 @@ _CONFIGS = [
                 assets_dir="/home/levi/.cache/huggingface/lerobot",
                 # particular asset associated with the norm stats
                 asset_id="ur5e_2f85_marker_in_bowl_231_320",
-            ),            
+            ),
             base_config=DataConfig(
                 local_files_only=True,
                 action_sequence_keys=("action",),
@@ -916,9 +918,9 @@ _CONFIGS = [
             decay_lr=5e-6,
         ),
         optimizer=_optimizer.AdamW(
-            b1=0.9, # momentum
-            b2=0.99, # rmsprop
-            clip_gradient_norm=1.0, # gradient clipping
+            b1=0.9,  # momentum
+            b2=0.99,  # rmsprop
+            clip_gradient_norm=1.0,  # gradient clipping
         ),
         # Freeze non-LoRA params as defined by the model's default LoRA freeze filter.
         freeze_filter=pi0_config.Pi0Config(
@@ -931,6 +933,58 @@ _CONFIGS = [
         num_train_steps=5_000,
         log_interval=25,
         save_interval=5_000,
+    ),
+    #
+    # Adapt the previous marker-in-bowl pi0 LoRA checkpoint to the lift subtask.
+    # Start a fresh optimizer/schedule; --resume is only for interrupted adaptation runs.
+    # The dataset includes all 98 accepted episodes at their recorded 30 Hz.
+    #
+    TrainConfig(
+        name="ur5e_2f85_pi0_lora_lift_marker",
+        model=pi0_config.Pi0Config(
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ),
+        data=LeRobotUR5eDataConfig(
+            repo_id="/home/levi/projects/openpi/data/lift_marker_subtask_lerobot",
+            # Preserve the normalization used by the checkpoint being adapted.
+            assets=AssetsConfig(
+                assets_dir=(
+                    "/home/levi/projects/openpi/checkpoints/ur5e_2f85_pi0_base_lora_finetune_local/"
+                    "ur5e_2f85_marker_in_bowl_231_320_3/9999/assets"
+                ),
+                asset_id="ur5e_2f85_marker_in_bowl_231_320",
+            ),
+            base_config=DataConfig(
+                local_files_only=True,
+                action_sequence_keys=("action",),
+                prompt_from_task=True,
+            ),
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader(
+            "/home/levi/projects/openpi/checkpoints/ur5e_2f85_pi0_base_lora_finetune_local/"
+            "ur5e_2f85_marker_in_bowl_231_320_3/9999/params"
+        ),
+        lr_schedule=_optimizer.CosineDecaySchedule(
+            warmup_steps=200,
+            peak_lr=1e-5,
+            decay_steps=5_000,
+            decay_lr=1e-6,
+        ),
+        optimizer=_optimizer.AdamW(b1=0.9, b2=0.99, clip_gradient_norm=1.0),
+        freeze_filter=pi0_config.Pi0Config(
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ).get_freeze_filter(),
+        ema_decay=None,
+        batch_size=32,
+        num_train_steps=5_000,
+        val_split=0.0,
+        log_interval=25,
+        save_interval=500,
+        keep_period=500,
+        resume=False,
+        overwrite=False,
     ),
     #
     # Fine-tuning Droid (local LeRobot dataset).
