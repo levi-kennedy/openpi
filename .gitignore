@@ -3,6 +3,8 @@ assets/
 checkpoints/
 data/
 wandb/
+models/
+*.tar.gz
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
