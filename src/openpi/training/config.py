@@ -22,6 +22,7 @@ import openpi.policies.droid_policy as droid_policy
 import openpi.policies.libero_policy as libero_policy
 import openpi.policies.ur5e_policy as ur5e_policy
 import openpi.shared.download as _download
+import openpi.shared.nnx_utils as nnx_utils
 import openpi.shared.normalize as _normalize
 import openpi.training.droid_rlds_dataset as droid_rlds_dataset
 import openpi.training.misc.roboarena_config as roboarena_config
@@ -935,12 +936,12 @@ _CONFIGS = [
         save_interval=5_000,
     ),
     #
-    # Adapt the previous marker-in-bowl pi0 LoRA checkpoint to the lift subtask.
+    # Adapt the simulation marker-in-bowl pi0 LoRA checkpoint to the lift subtask.
     # Start a fresh optimizer/schedule; --resume is only for interrupted adaptation runs.
     # The dataset includes all 98 accepted episodes at their recorded 30 Hz.
     #
     TrainConfig(
-        name="ur5e_2f85_pi0_lora_lift_marker",
+        name="ur5e_2f85_sim_pi0_base_lora_adapt_marker_in_bowl",
         model=pi0_config.Pi0Config(
             paligemma_variant="gemma_2b_lora",
             action_expert_variant="gemma_300m_lora",
@@ -950,10 +951,10 @@ _CONFIGS = [
             # Preserve the normalization used by the checkpoint being adapted.
             assets=AssetsConfig(
                 assets_dir=(
-                    "/home/levi/projects/openpi/checkpoints/ur5e_2f85_pi0_base_lora_finetune_local/"
-                    "ur5e_2f85_marker_in_bowl_231_320_3/9999/assets"
+                    "/home/levi/projects/openpi/checkpoints/ur5e_2f85_sim_pi0_base_lora_finetune_local/"
+                    "ur5e_2f85_sim_marker_in_bowl_001_050_1/9999/assets"
                 ),
-                asset_id="ur5e_2f85_marker_in_bowl_231_320",
+                asset_id="ur5e_2f85_sim_marker_in_bowl_001_050",
             ),
             base_config=DataConfig(
                 local_files_only=True,
@@ -962,23 +963,21 @@ _CONFIGS = [
             ),
         ),
         weight_loader=weight_loaders.CheckpointWeightLoader(
-            "/home/levi/projects/openpi/checkpoints/ur5e_2f85_pi0_base_lora_finetune_local/"
-            "ur5e_2f85_marker_in_bowl_231_320_3/9999/params"
+            "/home/levi/projects/openpi/checkpoints/ur5e_2f85_sim_pi0_base_lora_finetune_local/"
+            "ur5e_2f85_sim_marker_in_bowl_001_050_1/9999/params"
         ),
         lr_schedule=_optimizer.CosineDecaySchedule(
             warmup_steps=200,
             peak_lr=1e-5,
-            decay_steps=5_000,
+            decay_steps=1_000,
             decay_lr=1e-6,
         ),
         optimizer=_optimizer.AdamW(b1=0.9, b2=0.99, clip_gradient_norm=1.0),
-        freeze_filter=pi0_config.Pi0Config(
-            paligemma_variant="gemma_2b_lora",
-            action_expert_variant="gemma_300m_lora",
-        ).get_freeze_filter(),
+        # Freeze the vision encoder, base transformer, and projections; train only LoRA adapters.
+        freeze_filter=nnx.Not(nnx_utils.PathRegex(".*lora.*")),
         ema_decay=None,
         batch_size=32,
-        num_train_steps=5_000,
+        num_train_steps=2_000,
         val_split=0.0,
         log_interval=25,
         save_interval=500,
@@ -1038,7 +1037,6 @@ _CONFIGS = [
         weight_loader=weight_loaders.CheckpointWeightLoader("s3://openpi-assets/checkpoints/pi0_fast_droid/params"),
         num_train_steps=20_000,
     ),
-
     TrainConfig(
         name="pi0_ur5e_multitask",
         model=pi0_config.Pi0Config(
@@ -1060,7 +1058,6 @@ _CONFIGS = [
         batch_size=16,
         num_train_steps=25_000,
     ),
-
     TrainConfig(
         name="pi05_ur5e_multitask",
         model=pi0_config.Pi0Config(action_horizon=15, pi05=True),
@@ -1078,7 +1075,6 @@ _CONFIGS = [
         weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
         num_train_steps=25_000,
     ),
-
     TrainConfig(
         name="pi0_lora_ur5e_multitask",
         model=pi0_config.Pi0Config(
@@ -1099,7 +1095,6 @@ _CONFIGS = [
         weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi0_base/params"),
         batch_size=16,
         num_train_steps=25_000,
-
         # LoRA Config
         lr_schedule=_optimizer.CosineDecaySchedule(
             warmup_steps=1_000,
@@ -1108,9 +1103,9 @@ _CONFIGS = [
             decay_lr=5e-6,
         ),
         optimizer=_optimizer.AdamW(
-            b1=0.9, # momentum
-            b2=0.99, # rmsprop
-            clip_gradient_norm=1.0, # gradient clipping
+            b1=0.9,  # momentum
+            b2=0.99,  # rmsprop
+            clip_gradient_norm=1.0,  # gradient clipping
         ),
         # Freeze non-LoRA params as defined by the model's default LoRA freeze filter.
         freeze_filter=pi0_config.Pi0Config(
@@ -1120,7 +1115,6 @@ _CONFIGS = [
         # Turn off Exponential Moving Average for LoRA finetuning.
         ema_decay=None,
     ),
-
     TrainConfig(
         name="pi05_lora_ur5e_multitask",
         model=pi0_config.Pi0Config(action_horizon=15, pi05=True),
@@ -1137,7 +1131,6 @@ _CONFIGS = [
         ),
         weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
         num_train_steps=25_000,
-
         # LoRA Config
         lr_schedule=_optimizer.CosineDecaySchedule(
             warmup_steps=1_000,
@@ -1146,17 +1139,15 @@ _CONFIGS = [
             decay_lr=5e-6,
         ),
         optimizer=_optimizer.AdamW(
-            b1=0.9, # momentum
-            b2=0.99, # rmsprop
-            clip_gradient_norm=1.0, # gradient clipping
+            b1=0.9,  # momentum
+            b2=0.99,  # rmsprop
+            clip_gradient_norm=1.0,  # gradient clipping
         ),
         # Freeze non-LoRA params as defined by the model's default LoRA freeze filter.
         freeze_filter=pi0_config.Pi0Config(action_horizon=15, pi05=True).get_freeze_filter(),
         # Turn off Exponential Moving Average for LoRA finetuning.
         ema_decay=None,
-
     ),
-
     TrainConfig(
         name="pi0_fast_droid",
         model=pi0_fast.Pi0FASTConfig(action_dim=8, action_horizon=10),
@@ -1521,8 +1512,8 @@ if len({config.name for config in _CONFIGS}) != len(_CONFIGS):
 _CONFIGS_DICT = {config.name: config for config in _CONFIGS}
 
 
-def cli() -> TrainConfig:
-    return tyro.extras.overridable_config_cli({k: (k, v) for k, v in _CONFIGS_DICT.items()})
+def cli(args: Sequence[str] | None = None) -> TrainConfig:
+    return tyro.extras.overridable_config_cli({k: (k, v) for k, v in _CONFIGS_DICT.items()}, args=args)
 
 
 def get_config(config_name: str) -> TrainConfig:

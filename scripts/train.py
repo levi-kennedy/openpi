@@ -1,5 +1,6 @@
 import dataclasses
 import functools
+import json
 import logging
 import platform
 from typing import Any
@@ -200,7 +201,7 @@ def train_step(
     return new_state, info
 
 
-def main(config: _config.TrainConfig):
+def main(config: _config.TrainConfig, *, data_loader_factory=None, run_metadata: dict | None = None):
     init_logging()
     logging.info(f"Running on: {platform.node()}")
 
@@ -218,6 +219,11 @@ def main(config: _config.TrainConfig):
     data_sharding = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec(sharding.DATA_AXIS))
     replicated_sharding = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec())
 
+    metadata_path = config.checkpoint_dir / "training_metadata.json"
+    if config.resume and run_metadata is not None:
+        if not metadata_path.exists() or json.loads(metadata_path.read_text()) != run_metadata:
+            raise ValueError("Mixed dataset settings differ from the saved run; use a new experiment name.")
+
     checkpoint_manager, resuming = _checkpoints.initialize_checkpoint_dir(
         config.checkpoint_dir,
         keep_period=config.keep_period,
@@ -225,8 +231,12 @@ def main(config: _config.TrainConfig):
         resume=config.resume,
     )
     init_wandb(config, resuming=resuming, enabled=config.wandb_enabled)
+    if run_metadata is not None:
+        metadata_path.write_text(json.dumps(run_metadata, indent=2) + "\n")
+        wandb.config.update({"data_mixture": run_metadata}, allow_val_change=True)
 
-    data_loader = _data_loader.create_data_loader(
+    loader_factory = data_loader_factory or _data_loader.create_data_loader
+    data_loader = loader_factory(
         config,
         sharding=data_sharding,
         shuffle=True,
@@ -272,6 +282,8 @@ def main(config: _config.TrainConfig):
         if step % config.log_interval == 0:
             stacked_infos = common_utils.stack_forest(infos)
             reduced_info = jax.device_get(jax.tree.map(jnp.mean, stacked_infos))
+            if hasattr(data_loader, "metrics"):
+                reduced_info.update(data_loader.metrics())
             info_str = ", ".join(f"{k}={v:.4f}" for k, v in reduced_info.items())
             pbar.write(f"Step {step}: {info_str}")
             wandb.log(reduced_info, step=step)
